@@ -12,12 +12,12 @@ To keep the scope realistic for a single developer and focused on clean architec
 
 ### Course Alignment Across the Four Subjects
 
-| Subject                          | Concrete Deliverables in SetForge                                                                                                                                                                                                                                              |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **ООП (Java 25)**                | Encapsulated domain model, composition over inheritance (`WorkoutSession` → `SessionState`), interfaces, polymorphism (`ProgressionStrategy`, `SessionCompletedObserver`), constructor injection, and explicit `BigDecimal` arithmetic.                                        |
-| **РС (Architecture & Patterns)** | Strict one-way layered architecture (`web` → `service` → `domain` ← `data`), Repository behind interfaces, Strategy + State + Observer, fail-fast input validation, JUnit 5 unit suite, and incremental Git history.                                                           |
-| **БД (PostgreSQL 18)**           | 3NF relational schema (`db/setup.sql`), composite PK, `CHECK` constraints, `ON DELETE CASCADE / RESTRICT / SET NULL`, parameterized JDBC `PreparedStatement`, transactions, CTEs, `CROSS JOIN` / `LEFT JOIN`, and SQL `VIEW`s with `RANK()` / `ROW_NUMBER()` window functions. |
-| **ВОТ (Docker & VM)**            | 3-container Docker Compose stack (`frontend` Nginx Alpine, `backend` Java 25, `db` PostgreSQL 18 with `pg_isready` healthcheck and persistent volume `setforge_pgdata`) deployed on a Rocky Linux VM with `firewalld` (ports `22/SSH`, `80/HTTP`).                             |
+| Subject                          | Concrete Deliverables in SetForge                                                                                                                                                                                                                                                                |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **ООП (Java 25)**                | Encapsulated domain model, composition over inheritance (`WorkoutSession` → `SessionState`), interfaces, polymorphism (`ProgressionStrategy`, `SessionCompletedObserver`), constructor injection, and explicit `BigDecimal` arithmetic.                                                          |
+| **РС (Architecture & Patterns)** | Strict one-way layered architecture (`web` → `service` → `domain` ← `data`), Repository behind interfaces, Strategy + State + Observer, fail-fast input validation, JUnit 5 unit suite, and incremental Git history.                                                                             |
+| **БД (PostgreSQL 18)**           | 3NF relational schema locked in Phase 1 structured tables (Phase 2 `db/setup.sql`), `GENERATED ALWAYS AS IDENTITY`, `NUMERIC(p,s)`, explicit `DEFAULT`/`NOT NULL`, composite PK/UQ, `CHECK`, `ON DELETE`, explicit FK/query B-tree indexes, parameterized JDBC, CTEs, `CROSS JOIN`, and `VIEW`s. |
+| **ВОТ (Docker & VM)**            | 3-container Docker Compose stack (`frontend` Nginx Alpine, `backend` Java 25, `db` PostgreSQL 18 with `pg_isready` healthcheck and persistent volume `setforge_pgdata`) deployed on a Rocky Linux VM with `firewalld` (ports `22/SSH`, `80/HTTP`).                                               |
 
 ---
 
@@ -27,12 +27,12 @@ To keep the scope realistic for a single developer and focused on clean architec
 
 #### UC-1: Exercise Catalog & Workout Templates
 
-- **Exercises:** Create, edit, list, and delete exercises (unique name, muscle group, equipment type). Deletion is rejected (`409 Conflict`) if the exercise is referenced in any template or logged set (`ExerciseService` pre-check + SQL `ON DELETE RESTRICT`).
+- **Exercises:** Create, edit, list, and delete exercises (unique name, muscle group, equipment type). Deletion is rejected (`409 Conflict`) if the exercise is referenced in any template, logged set, or milestone (`ExerciseService` pre-check + SQL `ON DELETE RESTRICT`).
 - **Templates:** Create workout templates (e.g., _Push Day A_) with ordered exercises (rejecting duplicate `exerciseId` entries with `400 Bad Request`), `target_sets`, rep range (`min_reps–max_reps`), current `working_weight_kg`, and a configured `ProgressionType` (`LINEAR`, `DOUBLE_PROGRESSION`, or `RPE_DELOAD`). Templates can also be edited (transactional item replacement) or deleted (`ON DELETE CASCADE` to template items, `ON DELETE SET NULL` on past sessions).
 
 #### UC-2: Live Workout Session & Set Logging
 
-- Create a workout session (blank or from a template) in `PLANNED` status, then transition it via `start`, `complete`, or `cancel`.
+- Create a workout session (blank or from a template) in `PLANNED` status (`created_at` set automatically), then transition it via `start`, `complete`, or `cancel`.
 - When linked to a template, `GET /api/sessions/{id}` also returns `templateTargets` (`sortOrder`, `targetSets`, `minReps`, `maxReps`, `workingWeightKg`) so the UI can pre-fill targets before any sets are logged.
 - Log sets (`exerciseId`, `weightKg`, `reps`, required `rpe` `1.0–10.0`) and delete mistyped sets while the session is `IN_PROGRESS`. Logging an extra exercise not present in the template is permitted (ignored by progression, still eligible for 1RM PRs).
 - `DELETE /api/sessions/{id}/sets/{setId}` verifies that `setId` belongs to `sessionId` (`404 Not Found` otherwise).
@@ -43,7 +43,7 @@ To keep the scope realistic for a single developer and focused on clean architec
 Completing an `IN_PROGRESS` session transitions it to `COMPLETED` (locking edits) and triggers two independent post-workout reactions, returning both the updated session and newly created milestones:
 
 1. **Progression Target Update** _(when linked to a template)_: Evaluates each template exercise that has **at least 1 logged set** in the session using the template's `ProgressionStrategy`. Updates `TemplateExercise.workingWeightKg` and records `TARGET_WEIGHT_UP` only when `nextWeight > current`, or `DELOAD_TRIGGERED` only when `nextWeight < current`. Template exercises with `0` logged sets are treated as skipped and left unchanged.
-2. **PR Detection:** Compares the session's highest positive Estimated 1RM (`est_1rm > 0`) per exercise against all `COMPLETED` sessions **excluding the current session**, recording at most one `NEW_EST_1RM_PR` milestone per exercise when a new record (or initial positive baseline) is achieved.
+2. **PR Detection:** Compares the session's highest positive Estimated 1RM (`est_1rm > 0`) per exercise against all `COMPLETED` sessions **excluding the current session**, recording at most one `NEW_EST_1RM_PR` milestone per exercise when a new record (or initial positive baseline) is achieved. Enforced at the DB level by `UNIQUE (session_id, exercise_id, milestone_type)`.
 
 #### UC-4: Analytics & Leaderboards
 
@@ -74,7 +74,7 @@ flowchart LR
 ### 2.2 Non-Functional Requirements (NFR)
 
 - **NFR-1 — Offline Testability:** Business logic (`domain` and `service`) must run cleanly in isolation via `mvn test` using `InMemory*Repository` with zero dependency on Docker or PostgreSQL.
-- **NFR-2 — Relational Data Integrity:** All persistent invariants (`CHECK`, `UNIQUE`, `NOT NULL`, `FK` actions) are enforced by PostgreSQL 18 in 3NF, with zero calculated totals stored as redundant table columns.
+- **NFR-2 — Relational Data Integrity:** All persistent invariants (`CHECK`, `UNIQUE`, `NOT NULL`, `DEFAULT`, `FK` actions) are enforced by PostgreSQL 18 in 3NF, with zero calculated totals stored as redundant table columns.
 - **NFR-3 — Fail-Fast Security & Error Hygiene:** Parameterized `PreparedStatement` queries eliminate SQL injection; malformed inputs fail fast at API boundaries (`400 Bad Request`); exceptions are mapped centrally without leaking stack traces or DB credentials.
 - **NFR-4 — Reproducible Deployment & Clean UI Separation:** A fresh clone builds and launches via `.env.example` + `docker compose up --build` behind Nginx reverse proxy, and the frontend contains zero SQL and zero progression/1RM business rules.
 
@@ -97,8 +97,8 @@ Let `targetSets = target.getTargetSets()`, `minReps = target.getMinReps()`, `max
 ### 3.2 Rounding, `BigDecimal`, Bodyweight Sets, and Epley 1RM Consistency
 
 - **Plate Rounding:** Calculated weights are rounded to the nearest `WEIGHT_ROUNDING_STEP_KG = 2.5` (with floor `>= 0`) using `RoundingMode.HALF_UP` (e.g., `62.5 * 0.90 = 56.25 → 57.5 kg`).
-- **Minimum-Weight / `0 kg` Deload Guard:** If `current` is `0.0 kg` (bodyweight) or `2.5 kg` (where `2.5 * 0.90 = 2.25` rounds back to `2.5 kg`), `nextWeight.compareTo(current) == 0`, so `ProgressionTargetObserver` does **not** emit a `DELOAD_TRIGGERED` or `TARGET_WEIGHT_UP` milestone.
-- **Safe Division & Java/SQL Epley Parity:** Every `BigDecimal.divide(...)` explicitly specifies scale and `RoundingMode.HALF_UP`. To match PostgreSQL `ROUND(weight_kg * (1 + reps / 30.0), 2)` down to `0.01`, Java avoids pre-rounding `reps / 30` and computes:
+- **Minimum-Weight / `0 kg` Deload Guard:** If `current` is `0.00 kg` (bodyweight) or `2.50 kg` (where `2.50 * 0.90 = 2.25` rounds back to `2.50 kg`), `nextWeight.compareTo(current) == 0`, so `ProgressionTargetObserver` does **not** emit a `DELOAD_TRIGGERED` or `TARGET_WEIGHT_UP` milestone.
+- **Safe Division & Java/SQL Epley Parity:** Every `BigDecimal.divide(...)` explicitly specifies scale and `RoundingMode.HALF_UP`. To match PostgreSQL `ROUND(s.weight_kg * (30 + s.reps) / 30.0, 2)` identically without intermediate truncation differences, Java computes:
   - If `weightKg <= 0`: `est_1rm = 0.00` (excluded from `NEW_EST_1RM_PR` milestones)
   - If `reps == 1`: `est_1rm = weightKg.setScale(2, RoundingMode.HALF_UP)`
   - If `reps > 1`: `est_1rm = weightKg.multiply(BigDecimal.valueOf(EPLEY_DIVISOR + reps)).divide(BigDecimal.valueOf(EPLEY_DIVISOR), 2, RoundingMode.HALF_UP)`
@@ -112,23 +112,54 @@ Let `targetSets = target.getTargetSets()`, `minReps = target.getMinReps()`, `max
 | ------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Frontend (UI)**         | HTML5, CSS3, Bootstrap 5, Vanilla JS (`Fetch API`)                          | Visualizes workouts/analytics and sends JSON requests. Contains **no business logic and no SQL**.                                                                   |
 | **Backend (ООП / РС)**    | **Java 25 (LTS)**, JDK `HttpServer`, `JDBC`, `Jackson`, Maven, `JUnit 5`    | Framework-free layered OOP architecture with constructor injection, parameterized `PreparedStatement` SQL, and fast in-memory tests.                                |
-| **Database (БД)**         | PostgreSQL 18 + raw SQL (`db/setup.sql`)                                    | 3NF schema, composite PK, `CHECK` constraints, `ON DELETE CASCADE/RESTRICT/SET NULL`, `CTE`, `CROSS JOIN`, `LEFT JOIN`, and `VIEW`s with `ROW_NUMBER()` / `RANK()`. |
+| **Database (БД)**         | PostgreSQL 18 + raw SQL (`db/setup.sql` in Phase 2)                         | 3NF schema locked in Phase 1 structured tables; composite PK/UQ, `CHECK`, `ON DELETE`, explicit FK/query indexes, CTEs, `CROSS JOIN`, `ROW_NUMBER()`, and `RANK()`. |
 | **Containers & VM (ВОТ)** | Docker Engine, Docker Compose, Nginx (Alpine), Rocky Linux VM (`firewalld`) | 3 isolated containers (`frontend`, `backend`, `db` with `pg_isready` healthcheck) and persistent volume `setforge_pgdata`.                                          |
 
 ---
 
 ## 5. System Architecture & Deployment
 
-### 5.1 One-Way Code Layer Dependencies
+### 5.1 One-Way Code Layer Dependencies & Package Structure
 
 All dependencies point strictly inward/downward toward `domain`:  
 `web (HTTP/JSON) → service (Use Cases & Observers) → domain (Models, Patterns, Repository Interfaces) ← data (JDBC / In-Memory)`
 
-- **`web/`:** `BaseApiHandler` / `JsonHttpHelper` (instantiated and passed via constructor—not a bag of `static` utilities) centralizes JSON parsing, response headers, path ID extraction, and exception-to-HTTP mapping (`400 Bad Request`, `404 Not Found`, `409 Conflict`, `500 Internal Server Error` without leaking stack traces). Handlers (`ExerciseHandler`, `TemplateHandler`, `SessionHandler`, `AnalyticsHandler`) stay thin and contain zero SQL or business rules.
+```text
+src/main/java/com/setforge/
+├── AppMain.java                    # Composition Root (constructor injection wiring)
+├── web/                            # HTTP handlers + central JSON/error helper (zero SQL/business logic)
+│   ├── BaseApiHandler.java
+│   ├── JsonHttpHelper.java
+│   ├── ExerciseHandler.java
+│   ├── TemplateHandler.java
+│   ├── SessionHandler.java
+│   └── AnalyticsHandler.java
+├── service/                        # Use cases, TransactionRunner abstraction & completion observers
+│   ├── ExerciseService.java
+│   ├── TemplateService.java
+│   ├── WorkoutSessionService.java
+│   ├── AnalyticsService.java
+│   ├── TransactionRunner.java
+│   └── observer/
+│       ├── ProgressionTargetObserver.java
+│       └── MilestoneDetectionObserver.java
+├── domain/                         # Pure domain models, State/Strategy/Observer/Repo contracts (no java.sql.*)
+│   ├── model/
+│   ├── progression/
+│   ├── session/
+│   ├── observer/
+│   ├── repository/
+│   └── exception/
+└── data/
+    ├── postgres/                   # JDBC PreparedStatement implementations + JdbcTransactionRunner
+    └── memory/                     # Thread-safe InMemory*Repository implementations for JUnit 5
+```
+
+- **`web/`:** `BaseApiHandler` / `JsonHttpHelper` (instantiated and passed via constructor—not a bag of `static` utilities) centralizes JSON parsing, response headers, path ID extraction, and exception-to-HTTP mapping (`400 Bad Request`, `404 Not Found`, `409 Conflict`, `500 Internal Server Error` without leaking stack traces). Handlers stay thin and contain zero SQL or business rules.
 - **`service/` & `domain/`:** Contain domain entities, stateless `SessionState`, `ProgressionStrategy` implementations, `SessionCompletedObserver`s, and repository interfaces. **Zero `java.sql.*` imports.**
-  - `ExerciseService.deleteExercise(id)` explicitly checks `templateRepo.existsByExerciseId(id)` and `sessionRepo.existsByExerciseId(id)` before calling `exerciseRepo.deleteById(id)`, ensuring `InMemory` tests match PostgreSQL `ON DELETE RESTRICT` (`409 Conflict`).
-  - `WorkoutSessionService.completeSession(id)` runs post-completion updates cleanly (using a lightweight `TransactionRunner` in PostgreSQL mode so session status, template weight updates, and milestones commit atomically, with a no-op runner in `InMemory` tests).
-- **`data.postgres/` & `data.memory/`:** Implement repository interfaces (`Postgres*Repository` via JDBC, `InMemory*Repository` for isolated JUnit 5 tests). Multi-statement writes such as replacing `template_exercises` in `PostgresTemplateRepository.update(...)` run inside an explicit JDBC transaction (`setAutoCommit(false)` / `commit()` / `rollback()`). `AppMain` acts as the single Composition Root wiring everything via constructor injection.
+  - `ExerciseService.deleteExercise(id)` explicitly checks `templateRepo.existsByExerciseId(id)`, `sessionRepo.existsByExerciseId(id)`, and `milestoneRepo.existsByExerciseId(id)` before calling `exerciseRepo.deleteById(id)`, ensuring `InMemory` tests match PostgreSQL `ON DELETE RESTRICT` (`409 Conflict`).
+  - `WorkoutSessionService.completeSession(id)` runs post-completion updates cleanly using `TransactionRunner` in PostgreSQL mode so session status, template weight updates, and milestones commit atomically (with a no-op runner in `InMemory` tests).
+- **`data.postgres/` & `data.memory/`:** Implement repository interfaces (`Postgres*Repository` via JDBC, `InMemory*Repository` for isolated JUnit 5 tests). Multi-statement writes such as replacing `template_exercises` in `PostgresTemplateRepository.update(...)` run inside an explicit JDBC transaction (`setAutoCommit(false)` / `commit()` / `rollback()`).
 
 ```mermaid
 flowchart TB
@@ -196,12 +227,12 @@ flowchart TB
 
 ### Design Patterns Used
 
-| Pattern        | Real Problem Solved                                                                                                                                             | Classes                                                                                                        |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| **Strategy**   | Encapsulates interchangeable progression algorithms and eliminates nested `if/else` chains; new methodologies require 1 new class and 0 service edits (OCP).    | `ProgressionStrategy` (`LinearProgressionStrategy`, `DoubleProgressionStrategy`, `RpeDeloadStrategy`)          |
-| **State**      | Enforces valid session lifecycle operations (`start`, `ensureCanModifySets`, `complete`, `cancel`) per status without duplicating status checks across methods. | `SessionState` (`PlannedState`, `InProgressState`, `CompletedState`, `CancelledState`) + `SessionStateFactory` |
-| **Observer**   | Decouples session completion from independent side effects: updating template weights vs. detecting all-time 1RM PRs.                                           | `SessionCompletedObserver` (`ProgressionTargetObserver`, `MilestoneDetectionObserver`)                         |
-| **Repository** | Abstracts SQL/JDBC and SQL `VIEW` queries behind interfaces so business logic runs identically on PostgreSQL and in-memory unit tests.                          | `ExerciseRepository`, `TemplateRepository`, `SessionRepository`, `MilestoneRepository`, `AnalyticsRepository`  |
+| Pattern        | Problem                                                                                                                                                    | Why It Fits                                                                                                                                               | Where in the Code (Package / Classes)                                                                                                                                  |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Strategy**   | Progressive overload rules differ per training program (`LINEAR`, `DOUBLE_PROGRESSION`, `RPE_DELOAD`), and hardcoded `if/else` chains resist extension.    | Encapsulates each algorithm behind a single interface injected via `Map<ProgressionType, ProgressionStrategy>`, letting new methods follow OCP (0 edits). | `domain.progression`: `ProgressionStrategy`, `LinearProgressionStrategy`, `DoubleProgressionStrategy`, `RpeDeloadStrategy`                                             |
+| **State**      | Valid session operations (`start`, `logSet`, `complete`, `cancel`) depend on the current lifecycle status and would otherwise duplicate checks everywhere. | Replaces scattered status conditionals with polymorphic state objects composed inside `WorkoutSession` via `SessionStateFactory`.                         | `domain.session`: `SessionState`, `PlannedState`, `InProgressState`, `CompletedState`, `CancelledState`, `SessionStateFactory`                                         |
+| **Observer**   | Completing a workout triggers unrelated post-workout side effects (template weight progression vs. 1RM PR detection).                                      | Decouples `WorkoutSessionService.completeSession()` from independent reactions so new reactions attach without modifying session completion logic.        | `domain.observer.SessionCompletedObserver`; `service.observer`: `ProgressionTargetObserver`, `MilestoneDetectionObserver`                                              |
+| **Repository** | Domain and service logic must stay decoupled from raw JDBC SQL and run offline in fast unit tests without Docker or PostgreSQL.                            | Hides persistence and SQL `VIEW` queries behind aggregate interfaces with swappable PostgreSQL and in-memory implementations wired in `AppMain`.          | `domain.repository`: `ExerciseRepository`, `TemplateRepository`, `SessionRepository`, `MilestoneRepository`, `AnalyticsRepository`; `data.postgres.*`; `data.memory.*` |
 
 ### 6.1A Domain Model Class Diagram
 
@@ -212,12 +243,14 @@ classDiagram
         -String name
         -MuscleGroup muscleGroup
         -Equipment equipment
+        -OffsetDateTime createdAt
     }
 
     class WorkoutTemplate {
         -int templateId
         -String name
         -ProgressionType progressionType
+        -OffsetDateTime createdAt
         -List~TemplateExercise~ exercises
     }
 
@@ -237,6 +270,7 @@ classDiagram
         -Integer templateId
         -String sessionName
         -SessionState state
+        -OffsetDateTime createdAt
         -OffsetDateTime startedAt
         -OffsetDateTime completedAt
         -List~SetLog~ sets
@@ -256,6 +290,7 @@ classDiagram
         -BigDecimal weightKg
         -int reps
         -BigDecimal rpe
+        -OffsetDateTime loggedAt
         +estimateOneRepMax() BigDecimal
     }
 
@@ -265,6 +300,7 @@ classDiagram
         -int exerciseId
         -MilestoneType type
         -String message
+        -OffsetDateTime createdAt
     }
 
     WorkoutTemplate *-- TemplateExercise
@@ -272,6 +308,7 @@ classDiagram
     WorkoutSession *-- SetLog
     SetLog --> Exercise
     SessionMilestone --> WorkoutSession
+    SessionMilestone --> Exercise
 ```
 
 ### 6.1B Observer & Progression Strategy
@@ -343,7 +380,7 @@ classDiagram
 
 ```mermaid
 stateDiagram-v2
-    [*] --> PLANNED : create session
+    [*] --> PLANNED : create session (createdAt = now)
     PLANNED --> IN_PROGRESS : start()
     PLANNED --> CANCELLED : cancel()
     IN_PROGRESS --> IN_PROGRESS : logSet() / removeSet()
@@ -377,13 +414,18 @@ sequenceDiagram
 
 ---
 
-## 7. Database Schema (PostgreSQL 18 — 3NF)
+## 7. Database Schema & Indexes (PostgreSQL 18 — 3NF)
+
+### 7.1 Phase 1 Schema Lock, 3NF Compliance & Planned SQL Views
+
+Every table, column type, precision (`NUMERIC(6,2)`, `NUMERIC(3,1)`), `NOT NULL`/`NULL` rule, `DEFAULT`/identity generator, `CHECK` constraint, `ON DELETE` rule, `UNIQUE` key, and index is locked in the structured specifications below so that **Phase 2 (`db/setup.sql`)** can be generated directly with zero guesswork.
 
 - **3NF Compliance:** No calculated totals (`best_1rm`, `total_sets`, `total_volume`) are stored in tables; they are calculated dynamically by SQL `VIEW`s.
-- **Data Integrity:** `set_logs` requires `rpe NOT NULL` (`1.0..10.0`) and `UNIQUE (session_id, exercise_id, set_number)`.
 - **Planned SQL Views:**
-  1. `v_exercise_pr_leaderboard`: Uses a `CTE` over `COMPLETED` sessions with `s.weight_kg > 0` computing `CASE WHEN s.reps = 1 THEN s.weight_kg ELSE ROUND(s.weight_kg * (1 + s.reps / 30.0), 2) END`, selects the **best set per `(session_id, exercise_id)`** via `ROW_NUMBER() OVER (PARTITION BY s.session_id, s.exercise_id ORDER BY est_1rm DESC, s.logged_at ASC) = 1`, and applies `RANK() OVER (PARTITION BY e.exercise_id ORDER BY est_1rm DESC, logged_at ASC)` so ranks `#1, #2, #3...` represent distinct workout performances rather than duplicate sets from the same session.
+  1. `v_exercise_pr_leaderboard`: Uses a `CTE` over `COMPLETED` sessions with `s.weight_kg > 0` computing `CASE WHEN s.reps = 1 THEN s.weight_kg ELSE ROUND(s.weight_kg * (30 + s.reps) / 30.0, 2) END`, selects the **best set per `(session_id, exercise_id)`** via `ROW_NUMBER() OVER (PARTITION BY s.session_id, s.exercise_id ORDER BY est_1rm DESC, s.logged_at ASC) = 1`, and applies `RANK() OVER (PARTITION BY e.exercise_id ORDER BY est_1rm DESC, logged_at ASC)` so ranks `#1, #2, #3...` represent distinct workout performances rather than duplicate sets from the same session.
   2. `v_weekly_muscle_volume`: Uses CTEs for `muscle_groups` (`CHEST`, `BACK`, `LEGS`, `SHOULDERS`, `ARMS`, `CORE`) and `active_weeks` (distinct `DATE_TRUNC('week', s.logged_at)` from `COMPLETED` sessions, unioned with `DATE_TRUNC('week', CURRENT_TIMESTAMP)` so the current week is always present even on an empty database), `CROSS JOIN`s them, and `LEFT JOIN`s `COMPLETED` sets with `COUNT(set_id)` and `COALESCE(SUM(weight_kg * reps), 0)`—guaranteeing every week displays all 6 muscle groups with `0` sets/tonnage when unworked and eliminating `week_start = NULL`.
+
+### 7.2 Entity-Relationship Diagram (Crow's Foot)
 
 ```mermaid
 erDiagram
@@ -396,59 +438,165 @@ erDiagram
     EXERCISES ||--o{ SESSION_MILESTONES : "awarded for"
 
     EXERCISES {
-        INT exercise_id PK
-        TEXT name UK "NOT NULL"
-        TEXT muscle_group "CHECK (CHEST, BACK, LEGS, SHOULDERS, ARMS, CORE)"
-        TEXT equipment "CHECK (BARBELL, DUMBBELL, MACHINE, CABLE, BODYWEIGHT)"
-        TIMESTAMPTZ created_at
+        INT exercise_id PK "IDENTITY, NN"
+        VARCHAR name UK "VARCHAR(120), NN, CHECK non-blank"
+        VARCHAR muscle_group "VARCHAR(20), NN, CHECK enum"
+        VARCHAR equipment "VARCHAR(20), NN, CHECK enum"
+        TIMESTAMPTZ created_at "NN, DEFAULT CURRENT_TIMESTAMP"
     }
 
     WORKOUT_TEMPLATES {
-        INT template_id PK
-        TEXT name UK "NOT NULL"
-        TEXT progression_type "CHECK (LINEAR, DOUBLE_PROGRESSION, RPE_DELOAD)"
-        TIMESTAMPTZ created_at
+        INT template_id PK "IDENTITY, NN"
+        VARCHAR name UK "VARCHAR(120), NN, CHECK non-blank"
+        VARCHAR progression_type "VARCHAR(24), NN, DEFAULT LINEAR"
+        TIMESTAMPTZ created_at "NN, DEFAULT CURRENT_TIMESTAMP"
     }
 
     TEMPLATE_EXERCISES {
-        INT template_id PK, FK "ON DELETE CASCADE"
-        INT exercise_id PK, FK "ON DELETE RESTRICT"
-        INT sort_order "CHECK >= 1"
-        INT target_sets "CHECK >= 1"
-        INT min_reps "CHECK >= 1"
-        INT max_reps "CHECK >= min_reps"
-        NUMERIC working_weight_kg "CHECK >= 0"
+        INT template_id PK,FK "NN, ON DELETE CASCADE"
+        INT exercise_id PK,FK "NN, ON DELETE RESTRICT"
+        INT sort_order UK "NN, UQ(template_id, sort_order), CHECK >= 1"
+        INT target_sets "NN, CHECK >= 1"
+        INT min_reps "NN, CHECK >= 1"
+        INT max_reps "NN, CHECK >= min_reps"
+        NUMERIC working_weight_kg "NUMERIC(6,2), NN, DEFAULT 0.00, CHECK >= 0"
     }
 
     WORKOUT_SESSIONS {
-        INT session_id PK
-        INT template_id FK "NULLABLE, ON DELETE SET NULL"
-        TEXT session_name "NOT NULL"
-        TEXT status "CHECK (PLANNED, IN_PROGRESS, COMPLETED, CANCELLED)"
-        TIMESTAMPTZ started_at
-        TIMESTAMPTZ completed_at
+        INT session_id PK "IDENTITY, NN"
+        INT template_id FK "NULL, DEFAULT NULL, ON DELETE SET NULL"
+        VARCHAR session_name "VARCHAR(120), NN, CHECK non-blank"
+        VARCHAR status "VARCHAR(16), NN, DEFAULT PLANNED"
+        TIMESTAMPTZ created_at "NN, DEFAULT CURRENT_TIMESTAMP"
+        TIMESTAMPTZ started_at "NULL, DEFAULT NULL"
+        TIMESTAMPTZ completed_at "NULL, DEFAULT NULL, CHECK >= started_at"
     }
 
     SET_LOGS {
-        INT set_id PK
-        INT session_id FK "ON DELETE CASCADE"
-        INT exercise_id FK "ON DELETE RESTRICT"
-        INT set_number "CHECK >= 1, UK(session_id, exercise_id, set_number)"
-        NUMERIC weight_kg "CHECK >= 0"
-        INT reps "CHECK >= 1"
-        NUMERIC rpe "NOT NULL, CHECK 1.0..10.0"
-        TIMESTAMPTZ logged_at
+        INT set_id PK "IDENTITY, NN"
+        INT session_id FK,UK "NN, UQ(session_id, exercise_id, set_number), ON DELETE CASCADE"
+        INT exercise_id FK,UK "NN, UQ(session_id, exercise_id, set_number), ON DELETE RESTRICT"
+        INT set_number UK "NN, UQ(session_id, exercise_id, set_number), CHECK >= 1"
+        NUMERIC weight_kg "NUMERIC(6,2), NN, CHECK >= 0"
+        INT reps "NN, CHECK >= 1"
+        NUMERIC rpe "NUMERIC(3,1), NN, CHECK 1.0..10.0"
+        TIMESTAMPTZ logged_at "NN, DEFAULT CURRENT_TIMESTAMP"
     }
 
     SESSION_MILESTONES {
-        INT milestone_id PK
-        INT session_id FK "ON DELETE CASCADE"
-        INT exercise_id FK "ON DELETE RESTRICT"
-        TEXT milestone_type "CHECK (NEW_EST_1RM_PR, TARGET_WEIGHT_UP, DELOAD_TRIGGERED)"
-        TEXT message "NOT NULL"
-        TIMESTAMPTZ created_at
+        INT milestone_id PK "IDENTITY, NN"
+        INT session_id FK,UK "NN, UQ(session_id, exercise_id, milestone_type), ON DELETE CASCADE"
+        INT exercise_id FK,UK "NN, UQ(session_id, exercise_id, milestone_type), ON DELETE RESTRICT"
+        VARCHAR milestone_type UK "VARCHAR(24), NN, UQ(session_id, exercise_id, milestone_type)"
+        VARCHAR message "VARCHAR(255), NN, CHECK non-blank"
+        TIMESTAMPTZ created_at "NN, DEFAULT CURRENT_TIMESTAMP"
     }
 ```
+
+### 7.3 Structured Table Definitions
+
+> **Legend:** `PK` = Primary Key · `PK*` = Composite Primary Key member · `FK` = Foreign Key · `UQ` = Unique · `UQ*` = Composite Unique Key member · `NN` = `NOT NULL` · `NULL` = Nullable · `-` = No SQL default (value required on `INSERT`)
+
+#### `exercises`
+
+| Column         | Type           | Constraints | Default / Generation           | Checks & References                                                                   |
+| :------------- | :------------- | :---------- | :----------------------------- | :------------------------------------------------------------------------------------ |
+| `exercise_id`  | `INTEGER`      | `PK, NN`    | `GENERATED ALWAYS AS IDENTITY` | `-`                                                                                   |
+| `name`         | `VARCHAR(120)` | `UQ, NN`    | `-`                            | `CHECK (LENGTH(BTRIM(name)) > 0)`                                                     |
+| `muscle_group` | `VARCHAR(20)`  | `NN`        | `-`                            | `CHECK (muscle_group IN ('CHEST', 'BACK', 'LEGS',`<br>`'SHOULDERS', 'ARMS', 'CORE'))` |
+| `equipment`    | `VARCHAR(20)`  | `NN`        | `-`                            | `CHECK (equipment IN ('BARBELL', 'DUMBBELL',`<br>`'MACHINE', 'CABLE', 'BODYWEIGHT'))` |
+| `created_at`   | `TIMESTAMPTZ`  | `NN`        | `CURRENT_TIMESTAMP`            | `-`                                                                                   |
+
+#### `workout_templates`
+
+| Column             | Type           | Constraints | Default / Generation           | Checks & References                                                               |
+| :----------------- | :------------- | :---------- | :----------------------------- | :-------------------------------------------------------------------------------- |
+| `template_id`      | `INTEGER`      | `PK, NN`    | `GENERATED ALWAYS AS IDENTITY` | `-`                                                                               |
+| `name`             | `VARCHAR(120)` | `UQ, NN`    | `-`                            | `CHECK (LENGTH(BTRIM(name)) > 0)`                                                 |
+| `progression_type` | `VARCHAR(24)`  | `NN`        | `'LINEAR'`                     | `CHECK (progression_type IN ('LINEAR',`<br>`'DOUBLE_PROGRESSION', 'RPE_DELOAD'))` |
+| `created_at`       | `TIMESTAMPTZ`  | `NN`        | `CURRENT_TIMESTAMP`            | `-`                                                                               |
+
+#### `template_exercises`
+
+| Column              | Type           | Constraints        | Default / Generation | Checks & References                                |
+| :------------------ | :------------- | :----------------- | :------------------- | :------------------------------------------------- |
+| `template_id`       | `INTEGER`      | `PK*, FK, UQ*, NN` | `-`                  | `workout_templates(template_id) ON DELETE CASCADE` |
+| `exercise_id`       | `INTEGER`      | `PK*, FK, NN`      | `-`                  | `exercises(exercise_id) ON DELETE RESTRICT`        |
+| `sort_order`        | `INTEGER`      | `UQ*, NN`          | `-`                  | `CHECK (sort_order >= 1)`                          |
+| `target_sets`       | `INTEGER`      | `NN`               | `-`                  | `CHECK (target_sets >= 1)`                         |
+| `min_reps`          | `INTEGER`      | `NN`               | `-`                  | `CHECK (min_reps >= 1)`                            |
+| `max_reps`          | `INTEGER`      | `NN`               | `-`                  | `CHECK (max_reps >= min_reps)`                     |
+| `working_weight_kg` | `NUMERIC(6,2)` | `NN`               | `0.00`               | `CHECK (working_weight_kg >= 0)`                   |
+
+- **Composite Constraints:** `PRIMARY KEY (template_id, exercise_id)` (`PK*`) prevents duplicate exercises in a template; `UNIQUE (template_id, sort_order)` (`UQ*`) enforces unambiguous exercise ordering.
+
+#### `workout_sessions`
+
+| Column         | Type           | Constraints | Default / Generation           | Checks & References                                                                                 |
+| :------------- | :------------- | :---------- | :----------------------------- | :-------------------------------------------------------------------------------------------------- |
+| `session_id`   | `INTEGER`      | `PK, NN`    | `GENERATED ALWAYS AS IDENTITY` | `-`                                                                                                 |
+| `template_id`  | `INTEGER`      | `FK, NULL`  | `NULL`                         | `workout_templates(template_id) ON DELETE SET NULL`                                                 |
+| `session_name` | `VARCHAR(120)` | `NN`        | `-`                            | `CHECK (LENGTH(BTRIM(session_name)) > 0)`                                                           |
+| `status`       | `VARCHAR(16)`  | `NN`        | `'PLANNED'`                    | `CHECK (status IN ('PLANNED', 'IN_PROGRESS',`<br>`'COMPLETED', 'CANCELLED'))`                       |
+| `created_at`   | `TIMESTAMPTZ`  | `NN`        | `CURRENT_TIMESTAMP`            | `-`                                                                                                 |
+| `started_at`   | `TIMESTAMPTZ`  | `NULL`      | `NULL`                         | `-`                                                                                                 |
+| `completed_at` | `TIMESTAMPTZ`  | `NULL`      | `NULL`                         | `CHECK (completed_at IS NULL OR`<br>`(started_at IS NOT NULL AND`<br>`completed_at >= started_at))` |
+
+- **Table Lifecycle Check:** Ensures DB timestamps always match `SessionState` transitions:
+  ```sql
+  CHECK (
+    (status = 'PLANNED'     AND started_at IS NULL     AND completed_at IS NULL) OR
+    (status = 'IN_PROGRESS' AND started_at IS NOT NULL AND completed_at IS NULL) OR
+    (status = 'COMPLETED'   AND started_at IS NOT NULL AND completed_at IS NOT NULL
+                            AND completed_at >= started_at) OR
+    (status = 'CANCELLED'   AND completed_at IS NULL)
+  )
+  ```
+
+#### `set_logs`
+
+| Column        | Type           | Constraints   | Default / Generation           | Checks & References                              |
+| :------------ | :------------- | :------------ | :----------------------------- | :----------------------------------------------- |
+| `set_id`      | `INTEGER`      | `PK, NN`      | `GENERATED ALWAYS AS IDENTITY` | `-`                                              |
+| `session_id`  | `INTEGER`      | `FK, UQ*, NN` | `-`                            | `workout_sessions(session_id) ON DELETE CASCADE` |
+| `exercise_id` | `INTEGER`      | `FK, UQ*, NN` | `-`                            | `exercises(exercise_id) ON DELETE RESTRICT`      |
+| `set_number`  | `INTEGER`      | `UQ*, NN`     | `-`                            | `CHECK (set_number >= 1)`                        |
+| `weight_kg`   | `NUMERIC(6,2)` | `NN`          | `-`                            | `CHECK (weight_kg >= 0)`                         |
+| `reps`        | `INTEGER`      | `NN`          | `-`                            | `CHECK (reps >= 1)`                              |
+| `rpe`         | `NUMERIC(3,1)` | `NN`          | `-`                            | `CHECK (rpe >= 1.0 AND rpe <= 10.0)`             |
+| `logged_at`   | `TIMESTAMPTZ`  | `NN`          | `CURRENT_TIMESTAMP`            | `-`                                              |
+
+- **Composite Constraints:** `UNIQUE (session_id, exercise_id, set_number)` (`UQ*`) prevents per-exercise set-number collisions inside a session.
+
+#### `session_milestones`
+
+| Column           | Type           | Constraints   | Default / Generation           | Checks & References                                                                         |
+| :--------------- | :------------- | :------------ | :----------------------------- | :------------------------------------------------------------------------------------------ |
+| `milestone_id`   | `INTEGER`      | `PK, NN`      | `GENERATED ALWAYS AS IDENTITY` | `-`                                                                                         |
+| `session_id`     | `INTEGER`      | `FK, UQ*, NN` | `-`                            | `workout_sessions(session_id) ON DELETE CASCADE`                                            |
+| `exercise_id`    | `INTEGER`      | `FK, UQ*, NN` | `-`                            | `exercises(exercise_id) ON DELETE RESTRICT`                                                 |
+| `milestone_type` | `VARCHAR(24)`  | `UQ*, NN`     | `-`                            | `CHECK (milestone_type IN ('NEW_EST_1RM_PR',`<br>`'TARGET_WEIGHT_UP', 'DELOAD_TRIGGERED'))` |
+| `message`        | `VARCHAR(255)` | `NN`          | `-`                            | `CHECK (LENGTH(BTRIM(message)) > 0)`                                                        |
+| `created_at`     | `TIMESTAMPTZ`  | `NN`          | `CURRENT_TIMESTAMP`            | `-`                                                                                         |
+
+- **Composite Constraints:** `UNIQUE (session_id, exercise_id, milestone_type)` (`UQ*`) enforces at most one milestone of each type (`NEW_EST_1RM_PR`, `TARGET_WEIGHT_UP`, `DELOAD_TRIGGERED`) per exercise per session, guaranteeing idempotent observer persistence.
+
+### 7.4 Database Indexes
+
+PostgreSQL automatically creates B-tree indexes for all `PRIMARY KEY` and `UNIQUE` constraints (`exercises(exercise_id)`, `exercises(name)`, `workout_templates(template_id)`, `workout_templates(name)`, `template_exercises(template_id, exercise_id)`, `template_exercises(template_id, sort_order)`, `workout_sessions(session_id)`, `set_logs(set_id)`, `set_logs(session_id, exercise_id, set_number)`, `session_milestones(milestone_id)`, and `session_milestones(session_id, exercise_id, milestone_type)`), but **does not** automatically index foreign keys or filter/sort columns.
+
+The following explicit B-tree indexes cover every foreign key and core query path:
+
+| Index Name                               | Table                | Indexed Columns             | Purpose                                                                                                                                                                                         |
+| :--------------------------------------- | :------------------- | :-------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `idx_template_exercises_exercise_id`     | `template_exercises` | `(exercise_id)`             | Foreign-key `ON DELETE RESTRICT` validation and `existsByExerciseId` pre-check when deleting an exercise (not covered by PK `(template_id, exercise_id)`).                                      |
+| `idx_workout_sessions_template_id`       | `workout_sessions`   | `(template_id)`             | Foreign-key `ON DELETE SET NULL` enforcement when deleting a template and lookup of sessions created from a template.                                                                           |
+| `idx_workout_sessions_status_created_at` | `workout_sessions`   | `(status, created_at DESC)` | Filter sessions by `status` (`COMPLETED` in views & `MilestoneDetectionObserver`, `PLANNED`/`IN_PROGRESS` in UI) and order workouts newest-first without an extra sort.                         |
+| `idx_set_logs_session_id_logged_at`      | `set_logs`           | `(session_id, logged_at)`   | Foreign-key `ON DELETE CASCADE` when deleting a session and chronological retrieval of sets (`GET /api/sessions/{id}`) independent of the `(session_id, exercise_id, set_number)` unique index. |
+| `idx_set_logs_exercise_id_session_id`    | `set_logs`           | `(exercise_id, session_id)` | Foreign-key `ON DELETE RESTRICT` validation when deleting an exercise, per-exercise 1RM ranking (`v_exercise_pr_leaderboard`), and prior PR lookups (`session_id <> current`).                  |
+| `idx_set_logs_logged_at`                 | `set_logs`           | `(logged_at)`               | Supports `DATE_TRUNC('week', logged_at)` active-week discovery and grouping in `v_weekly_muscle_volume`.                                                                                        |
+| `idx_session_milestones_session_id`      | `session_milestones` | `(session_id, created_at)`  | Fast retrieval of a session's milestones (`GET /api/sessions/{id}`, `POST /complete`) and `ON DELETE CASCADE` on session deletion.                                                              |
+| `idx_session_milestones_exercise_id`     | `session_milestones` | `(exercise_id)`             | Foreign-key `ON DELETE RESTRICT` validation when checking whether an exercise has historical milestones before deletion.                                                                        |
 
 ---
 
@@ -457,11 +605,11 @@ erDiagram
 | Method               | Endpoint                          | Description                                                                                                                         |
 | -------------------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `GET / POST`         | `/api/exercises`                  | List all exercises / create a new exercise                                                                                          |
-| `PUT / DELETE`       | `/api/exercises/{id}`             | Edit exercise / delete exercise (`409 Conflict` if referenced in template or set — `RESTRICT`)                                      |
+| `PUT / DELETE`       | `/api/exercises/{id}`             | Edit exercise / delete exercise (`409 Conflict` if referenced in template, set, or milestone — `RESTRICT`)                          |
 | `GET / POST`         | `/api/templates`                  | List templates / create a workout template with progression type & items (`400` on duplicate `exerciseId`)                          |
 | `GET / PUT / DELETE` | `/api/templates/{id}`             | Inspect, replace template exercises (transactional, `400` on duplicates), or delete template (`CASCADE` items, `SET NULL` sessions) |
-| `GET / POST`         | `/api/sessions`                   | List sessions / create a new session in `PLANNED` status                                                                            |
-| `GET`                | `/api/sessions/{id}`              | Get session details, `templateTargets` (if linked), ordered `sets`, and associated `milestones`                                     |
+| `GET / POST`         | `/api/sessions`                   | List sessions (ordered by `created_at DESC`) / create a new session in `PLANNED` status                                             |
+| `GET`                | `/api/sessions/{id}`              | Get session details (`createdAt`, `startedAt`, `completedAt`), `templateTargets` (if linked), ordered `sets`, and `milestones`      |
 | `POST`               | `/api/sessions/{id}/start`        | Transition `PLANNED → IN_PROGRESS`                                                                                                  |
 | `POST`               | `/api/sessions/{id}/cancel`       | Transition `PLANNED` or `IN_PROGRESS → CANCELLED`                                                                                   |
 | `POST`               | `/api/sessions/{id}/sets`         | Log a set (`weightKg`, `reps`, `rpe`; backend assigns `setNumber`) — `IN_PROGRESS` only                                             |
@@ -478,6 +626,7 @@ erDiagram
 
 Business logic runs anywhere without Docker or PostgreSQL via one command:
 
+- `createSession_initializesPlannedStatusWithCreatedAtAndNullStartedCompletedTimestamps()`
 - `completeSession_linearTargetMet_increasesWorkingWeightAndCreatesMilestone()`
 - `completeSession_linearWithMissedSetsOrHighRpe_keepsWeightUnchanged()`
 - `completeSession_doubleProgressionPartialMaxReps_keepsWeightFixed()`
@@ -485,12 +634,13 @@ Business logic runs anywhere without Docker or PostgreSQL via one command:
 - `completeSession_skippedTemplateExerciseWithZeroSets_leavesWeightUnchangedAndNoDeloadMilestone()`
 - `completeSession_zeroKgBodyweightOrMinimumPlateDeload_skipsPrAndNoOpDeloadMilestone()`
 - `logOrDeleteSet_whenSessionCompletedOrCancelled_throwsInvalidSessionStateException()`
+- `completeSession_whenAlreadyCompletedOrCancelled_throwsInvalidSessionStateException()`
 - `logSet_withNegativeWeightOrOutOfRangeRpe_throwsIllegalArgumentException()`
 - `deleteSet_belongingToDifferentSession_throwsNotFoundException()`
 - `updateTemplate_withDuplicateExerciseId_throwsIllegalArgumentException()`
 - `completeSession_multipleBeatingSetsInSameSession_createsSingleBestPrMilestone()`
 - `completeSession_outOfOrderSessionIds_comparesAgainstCompletedSessionsExcludingCurrent()`
-- `deleteExercise_whenReferencedInTemplateOrSet_throwsConflictException()`
+- `deleteExercise_whenReferencedInTemplateSetOrMilestone_throwsConflictException()`
 
 ### Quick Start Commands (Fresh Clone)
 
@@ -498,7 +648,7 @@ Business logic runs anywhere without Docker or PostgreSQL via one command:
   ```bash
   mvn test
   ```
-- **Run full application with PostgreSQL + Nginx (auto-initializes schema from `db/setup.sql`):**
+- **Run full application with PostgreSQL + Nginx (auto-initializes schema from Phase 2 `db/setup.sql`):**
   ```bash
   cp .env.example .env && docker compose up --build
   ```
